@@ -48,6 +48,30 @@ def connect(cfg: dict) -> Phone:
     return Phone.connect(s.get("device_serial") or None, remote_dir=s.get("remote_dir", "/sdcard/DCIM/ShopeeAuto"))
 
 
+def wait_for_phone(cfg: dict, phone: Phone | None, sleep=time.sleep, connect_fn=None) -> Phone | None:
+    """ถ้ามือถือถูกถอด รอจนเสียบกลับ (สูงสุด settings.reconnect_wait_minutes) คืน Phone ที่ใช้ได้ หรือ None"""
+    s = cfg.get("settings", {})
+    connect_fn = connect_fn or connect
+    if phone is not None and phone.alive():
+        return phone
+    minutes = float(s.get("reconnect_wait_minutes", 120))
+    log.warning("📱 มือถือไม่ได้เชื่อมต่อ (ถอดสาย?) รอให้เสียบกลับภายใน %.0f นาที ... ระบบจะทำต่อเอง", minutes)
+    deadline = time.time() + minutes * 60
+    while time.time() < deadline:
+        sleep(15)
+        try:
+            p = connect_fn(cfg)
+            if p.alive():
+                settle = float(s.get("reconnect_settle_seconds", 20))
+                log.info("📱 เสียบกลับแล้ว รอ %.0f วินาทีให้เครื่องพร้อม แล้วทำต่อ", settle)
+                sleep(settle)
+                return p
+        except Exception:  # noqa: BLE001
+            pass
+    log.error("รอมือถือนานเกินกำหนด หยุดทำงาน (รันใหม่เมื่อพร้อม คลิปที่ยังไม่ลงจะอยู่ในคิวเหมือนเดิม)")
+    return None
+
+
 # ---------------- check ----------------
 def cmd_check(args, cfg) -> int:
     s = cfg.get("settings", {})
@@ -145,7 +169,9 @@ def cmd_run(args, cfg) -> int:
         print(f"ตอนนี้อยู่นอกช่วงเวลาที่ตั้งไว้ {hours} (settings.active_hours) ไม่ลงคลิป")
         return 0
 
-    phone = connect(cfg)
+    phone = wait_for_phone(cfg, None)
+    if phone is None:
+        return 1
     runner = FlowRunner(phone, cfg, dry_run=args.dry_run)
     steps = cfg.get("flow", [])
     videos_dir = ROOT / s.get("videos_dir", "videos")
@@ -155,8 +181,15 @@ def cmd_run(args, cfg) -> int:
     ok_count = fail_count = 0
 
     log.info("เริ่มลงคลิป %d รายการ%s", len(pending), " (DRY-RUN)" if args.dry_run else "")
-    for idx, job in enumerate(pending, 1):
-        log.info("=== [%d/%d] แถว %d: %s | สินค้า: %s", idx, len(pending), job.row, job.video, job.product or "-")
+    idx = 0
+    unplug_retries = 0
+    while idx < len(pending):
+        job = pending[idx]
+        phone = wait_for_phone(cfg, phone)
+        if phone is None:
+            break
+        runner.phone = phone
+        log.info("=== [%d/%d] แถว %d: %s | สินค้า: %s", idx + 1, len(pending), job.row, job.video, job.product or "-")
         remote = None
         try:
             remote = phone.push_video(job.video_path(videos_dir))
@@ -166,10 +199,25 @@ def cmd_run(args, cfg) -> int:
                 return 0
             mark(jobs, job, "done", jobs_path)
             ok_count += 1
+            fail_count = unplug_retries = 0
             log.info("✓ ลงสำเร็จ แถว %d", job.row)
             if s.get("delete_after_post", True):
                 phone.delete_remote(remote)
         except Exception as e:  # noqa: BLE001
+            if not phone.alive():
+                # สายหลุด/ถอดมือถือ: ไม่ใช่ความผิดพลาดของคลิป
+                if runner.post_tapped:
+                    log.warning("สายหลุดหลังกดโพสต์แล้ว แถว %d: ทำเครื่องหมาย check ไว้ ไม่ลงซ้ำอัตโนมัติ", job.row)
+                    mark(jobs, job, "check: สายหลุดหลังกดโพสต์ ตรวจในแอปว่าขึ้นหรือยัง (ถ้าไม่ขึ้นให้ลบคำนี้ออก)", jobs_path)
+                    idx += 1
+                    unplug_retries = 0
+                else:
+                    unplug_retries += 1
+                    if unplug_retries > 3:
+                        log.error("สายหลุดซ้ำหลายครั้งที่แถว %d หยุดทำงาน (ตรวจสาย USB)", job.row)
+                        break
+                    log.warning("สายหลุดระหว่างทำแถว %d (ยังไม่ได้โพสต์) จะลองคลิปนี้ใหม่เมื่อเสียบกลับ", job.row)
+                continue
             fail_count += 1
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             try:
@@ -181,16 +229,16 @@ def cmd_run(args, cfg) -> int:
             if fail_count >= int(s.get("stop_after_failures", 3)):
                 log.error("ล้มเหลวติดกันหลายครั้ง หยุดทำงานเพื่อความปลอดภัย")
                 break
+            idx += 1
             continue
-        else:
-            fail_count = 0
 
+        idx += 1
         if idx < len(pending):
             if not in_active_hours(hours):
                 log.info("หมดช่วงเวลาที่ตั้งไว้ %s หยุดรอบนี้ (คลิปที่เหลือรอรันครั้งหน้า)", hours)
                 break
             wait = random.uniform(float(gap_lo), float(gap_hi)) * 60
-            log.info("พัก %.1f นาที ก่อนคลิปถัดไป", wait / 60)
+            log.info("พัก %.1f นาที ก่อนคลิปถัดไป (ถอดมือถือไปใช้ช่วงนี้ได้ เสียบกลับก่อนครบเวลา)", wait / 60)
             time.sleep(wait)
 
     log.info("สรุป: สำเร็จ %d รายการ", ok_count)

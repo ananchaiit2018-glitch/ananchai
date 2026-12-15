@@ -46,7 +46,8 @@ class Job:
 
     @property
     def is_pending(self) -> bool:
-        return self.status.strip().lower() != "done"
+        # done = ลงแล้ว, check = ต้องตรวจในแอปเองก่อน (เช่น สายหลุดหลังกดโพสต์) -> ไม่ลงซ้ำอัตโนมัติ
+        return not self.status.strip().lower().startswith(("done", "check"))
 
     def hashtag_list(self) -> list[str]:
         tags = []

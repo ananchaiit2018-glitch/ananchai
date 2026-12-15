@@ -54,6 +54,13 @@ class Phone:
             "screen_on": i.get("screenOn"),
         }
 
+    def alive(self) -> bool:
+        """มือถือยังต่ออยู่และสั่งงานได้ไหม (ถอดสาย/ปิดดีบัก = False)"""
+        try:
+            return "ok" in self.d.shell("echo ok", timeout=8).output
+        except Exception:  # noqa: BLE001
+            return False
+
     def is_installed(self, package: str) -> bool:
         out = self.d.shell(f"pm list packages {package}").output
         return f"package:{package}" in out.split()

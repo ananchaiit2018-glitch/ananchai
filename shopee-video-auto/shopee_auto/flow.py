@@ -53,6 +53,7 @@ class FlowRunner:
         self.default_timeout = float(s.get("default_timeout", 12))
         self.step_delay = s.get("step_delay", [0.6, 1.4])
         self.dry_run = dry_run
+        self.post_tapped = False  # กดโพสต์ไปแล้วหรือยัง (ใช้ตัดสินว่าสายหลุดก่อน/หลังโพสต์)
         self._sleep = sleep
 
     def _target(self, step: dict):
@@ -70,6 +71,7 @@ class FlowRunner:
     def run(self, steps: list[dict], variables: dict) -> list[str]:
         """รันทุกขั้นตอน คืนรายการสิ่งที่ทำ (ไว้แสดงผล/ทดสอบ)"""
         done: list[str] = []
+        self.post_tapped = False
         vars_ = _SafeVars(variables)
         for i, step in enumerate(steps):
             action = step.get("do")
@@ -134,6 +136,7 @@ class FlowRunner:
             p.swipe_up()
         elif action == "post":
             p.tap(self._target(step), timeout)
+            self.post_tapped = True
         else:
             raise ValueError(f"ไม่รู้จักคำสั่ง do: {action}")
         return f"{action}:{step.get('target', '')}".rstrip(":")

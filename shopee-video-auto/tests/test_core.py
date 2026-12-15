@@ -263,3 +263,33 @@ def test_pacing_helpers():
     assert duplicate_videos(jobs) == {"a.mp4": [2, 4]}
     assert in_active_hours([9, 22], now) and not in_active_hours([9, 22], datetime(2026, 12, 15, 23, 30))
     assert in_active_hours([22, 2], datetime(2026, 12, 15, 1, 0)) and in_active_hours([], now)
+
+
+# ---------- ถอดมือถือ ----------
+class AlivePhone:
+    def __init__(self, ok):
+        self.ok = ok
+
+    def alive(self):
+        return self.ok
+
+
+def test_wait_for_phone_waits_until_replugged():
+    from shopee_auto.cli import wait_for_phone
+
+    attempts = iter([RuntimeError("no device"), AlivePhone(False), AlivePhone(True)])
+
+    def fake_connect(cfg):
+        a = next(attempts)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    cfg = {"settings": {"reconnect_wait_minutes": 10, "reconnect_settle_seconds": 0}}
+    p = wait_for_phone(cfg, AlivePhone(False), sleep=lambda s: None, connect_fn=fake_connect)
+    assert p is not None and p.alive()
+
+
+def test_check_status_is_not_reposted():
+    assert not Job(row=2, video="a", status="check: สายหลุดหลังกดโพสต์").is_pending
+    assert Job(row=2, video="a", status="error: x").is_pending
