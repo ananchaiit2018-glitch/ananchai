@@ -248,3 +248,18 @@ def test_flow_toggle_step_turns_ai_off_when_no(monkeypatch):
     assert dev.on is False
     runner(dev, cfg).run(steps, Job(row=2, video="a").as_template_vars(ai_default=True))
     assert dev.on is True
+
+
+def test_pacing_helpers():
+    from datetime import datetime
+
+    from shopee_auto.jobs import duplicate_videos, in_active_hours, posted_today
+
+    now = datetime(2026, 12, 15, 10, 0)
+    jobs = [Job(row=2, video="a.mp4", status="done", posted_at="2026-12-15 09:10:00"),
+            Job(row=3, video="b.mp4", status="done", posted_at="2026-12-14 20:00:00"),
+            Job(row=4, video="videos/A.mp4")]
+    assert posted_today(jobs, now) == 1
+    assert duplicate_videos(jobs) == {"a.mp4": [2, 4]}
+    assert in_active_hours([9, 22], now) and not in_active_hours([9, 22], datetime(2026, 12, 15, 23, 30))
+    assert in_active_hours([22, 2], datetime(2026, 12, 15, 1, 0)) and in_active_hours([], now)

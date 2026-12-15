@@ -20,7 +20,7 @@ import yaml
 
 from .device import Phone
 from .flow import FlowRunner
-from .jobs import load_jobs, mark
+from .jobs import duplicate_videos, in_active_hours, load_jobs, mark, posted_today
 
 log = logging.getLogger("shopee_auto")
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +64,10 @@ def cmd_check(args, cfg) -> int:
                 print(f"  ✗ แถว {j.row}: ไม่พบไฟล์ {vp}")
             elif not j.product.strip():
                 print(f"  ! แถว {j.row}: ไม่ได้ใส่สินค้า (จะลงคลิปโดยไม่ติดสินค้า)")
+        for name, rows in duplicate_videos(jobs).items():
+            print(f"  ! วีดีโอ {name} อยู่ในคิวซ้ำ (แถว {rows}) — การลงคลิปซ้ำเสี่ยงโดนลดการมองเห็น/ระงับ")
+        print(f"[ความถี่] วันนี้ลงไปแล้ว {posted_today(jobs)}/{s.get('daily_limit', 0) or 'ไม่จำกัด'} คลิป, "
+              f"ช่วงเวลาที่ลง {s.get('active_hours') or 'ตลอดวัน'}")
     else:
         ok = False
         print(f"[คิว] ไม่พบไฟล์ {jobs_path}")
@@ -125,9 +129,20 @@ def cmd_run(args, cfg) -> int:
     jobs = load_jobs(jobs_path)
     pending = [j for j in jobs if j.is_pending]
     limit = args.limit if args.limit is not None else int(s.get("max_posts_per_run", 10))
+    daily = int(s.get("daily_limit", 0) or 0)
+    if daily:
+        left = daily - posted_today(jobs)
+        if left <= 0:
+            print(f"วันนี้ลงครบ {daily} คลิปแล้ว (settings.daily_limit) พรุ่งนี้ค่อยรันต่อ")
+            return 0
+        limit = min(limit, left)
     pending = pending[:limit]
     if not pending:
         print("ไม่มีคลิปรอลง (status ว่างหรือ error)")
+        return 0
+    hours = s.get("active_hours")
+    if not args.dry_run and not in_active_hours(hours):
+        print(f"ตอนนี้อยู่นอกช่วงเวลาที่ตั้งไว้ {hours} (settings.active_hours) ไม่ลงคลิป")
         return 0
 
     phone = connect(cfg)
@@ -171,6 +186,9 @@ def cmd_run(args, cfg) -> int:
             fail_count = 0
 
         if idx < len(pending):
+            if not in_active_hours(hours):
+                log.info("หมดช่วงเวลาที่ตั้งไว้ %s หยุดรอบนี้ (คลิปที่เหลือรอรันครั้งหน้า)", hours)
+                break
             wait = random.uniform(float(gap_lo), float(gap_hi)) * 60
             log.info("พัก %.1f นาที ก่อนคลิปถัดไป", wait / 60)
             time.sleep(wait)

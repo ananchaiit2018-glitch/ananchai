@@ -120,3 +120,27 @@ def mark(jobs: list[Job], job: Job, status: str, path: str | Path) -> None:
     job.status = status
     job.posted_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if status == "done" else ""
     save_jobs(path, jobs)
+
+
+# ---------- คุมความถี่การลง ----------
+def posted_today(jobs: list[Job], now: datetime | None = None) -> int:
+    today = (now or datetime.now()).strftime("%Y-%m-%d")
+    return sum(1 for j in jobs if not j.is_pending and j.posted_at.startswith(today))
+
+
+def in_active_hours(hours, now: datetime | None = None) -> bool:
+    """hours = [เริ่ม, สิ้นสุด] เป็นชั่วโมง 0-24 เช่น [9, 22]; ว่าง = ได้ตลอด"""
+    if not hours:
+        return True
+    start, end = float(hours[0]), float(hours[1])
+    n = now or datetime.now()
+    h = n.hour + n.minute / 60
+    return start <= h < end if start <= end else (h >= start or h < end)
+
+
+def duplicate_videos(jobs: list[Job]) -> dict[str, list[int]]:
+    """วีดีโอที่ถูกใส่ในคิวมากกว่า 1 ครั้ง (ชื่อไฟล์ซ้ำ)"""
+    seen: dict[str, list[int]] = {}
+    for j in jobs:
+        seen.setdefault(Path(j.video).name.lower(), []).append(j.row)
+    return {k: v for k, v in seen.items() if len(v) > 1}
