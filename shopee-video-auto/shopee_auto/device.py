@@ -93,8 +93,8 @@ class Phone:
         deadline = time.time() + timeout
         while True:
             for c in ui_cands:
-                sel = self.d(**c)
-                if sel.exists:
+                sel = self._select(c)
+                if sel is not None and sel.exists:
                     return c, sel
             if time.time() >= deadline:
                 break
@@ -102,6 +102,97 @@ class Phone:
         if coord_cands:
             return coord_cands[0], None
         raise TargetNotFound(f"หาไม่เจอบนจอ: {cands}")
+
+    def _select(self, c: dict):
+        """รองรับการหาสวิตช์ที่อยู่ข้างข้อความ เช่น
+        {textContains: "AI", right: {className: "android.widget.Switch"}}
+        {textContains: "AI", sibling: {checkable: true}}"""
+        base = {k: v for k, v in c.items() if k not in ("right", "sibling", "child")}
+        sel = self.d(**base)
+        for rel in ("right", "sibling", "child"):
+            if rel in c:
+                if not sel.exists:
+                    return None
+                sel = getattr(sel, rel)(**c[rel])
+        return sel
+
+    def find_scrolling(self, target, timeout: float, scrolls: int):
+        """หา ถ้าไม่เจอให้ปัดหน้าจอขึ้นแล้วหาใหม่ (สูงสุด scrolls ครั้ง)"""
+        ui_only = [c for c in _norm_candidates(target) if "coords" not in c]
+        for _ in range(scrolls):
+            try:
+                return self.find(ui_only, timeout)
+            except TargetNotFound:
+                self.swipe_up()
+                time.sleep(1)
+        return self.find(target, timeout)
+
+    # ---------- สวิตช์ / ช่องติ๊ก ----------
+    @staticmethod
+    def _is_green(px) -> bool:
+        r, g, b = px[:3]
+        return g > 140 and g - r > 50 and g - b > 40
+
+    @staticmethod
+    def _is_switch_grey(px) -> bool:
+        r, g, b = px[:3]
+        return 195 <= min(r, g, b) and max(r, g, b) <= 238 and max(r, g, b) - min(r, g, b) < 14
+
+    def _switch_area(self, bounds: dict, size) -> tuple[int, int, int, int]:
+        """พื้นที่ที่น่าจะเป็นสวิตช์: ถ้า element แคบ (ตัวสวิตช์เอง) ใช้ขอบเขตของมัน
+        ถ้ากว้าง (เป็นข้อความหัวข้อ) ใช้ฝั่งขวาของจอในระดับเดียวกับหัวข้อ"""
+        w, h = size
+        l, t, r, b = bounds["left"], bounds["top"], bounds["right"], bounds["bottom"]
+        if r - l < w * 0.3:
+            return l, t, r, b
+        return int(w * 0.78), max(0, int(t - h * 0.02)), int(w * 0.99), min(h, int(b + h * 0.08))
+
+    def _read_switch_pixels(self, bounds: dict):
+        """คืน (เปิดอยู่?, จุดกลางสวิตช์) จากสีบนจอ: เขียว = เปิด, เทา = ปิด"""
+        img = self.d.screenshot()
+        img = img.convert("RGB")
+        l, t, r, b = self._switch_area(bounds, img.size)
+        green, grey = [], []
+        for y in range(t, b, 3):
+            for x in range(l, r, 3):
+                px = img.getpixel((x, y))
+                if self._is_green(px):
+                    green.append((x, y))
+                elif self._is_switch_grey(px):
+                    grey.append((x, y))
+        pts = green if len(green) >= 20 else grey
+        if len(pts) < 20:
+            return None, None
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        center = ((min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2)
+        return len(green) >= 20, center
+
+    def toggle_state(self, sel) -> tuple[bool | None, tuple | None]:
+        """อ่านสถานะ: ใช้ค่า checked จากระบบถ้า element กดติ๊กได้จริง ไม่งั้นดูจากสี"""
+        info = sel.info
+        if info.get("checkable"):
+            return bool(info.get("checked")), None
+        return self._read_switch_pixels(info["bounds"])
+
+    def set_toggle(self, target, want: bool, timeout: float = 10.0, scrolls: int = 0) -> str:
+        """ทำให้สวิตช์/ช่องติ๊กอยู่ในสถานะ want (อ่านสถานะก่อน จะไม่กดจนหลุดติ๊ก)"""
+        c, sel = self.find_scrolling(target, timeout, scrolls) if scrolls else self.find(target, timeout)
+        if sel is None:
+            raise TargetNotFound("สวิตช์ต้องระบุด้วยข้อความ/ไอดี ไม่ใช่พิกัด (ต้องอ่านสถานะได้)")
+        state, point = self.toggle_state(sel)
+        if state is None:
+            raise TargetNotFound("อ่านสถานะสวิตช์ไม่ได้ (ไม่กดเพื่อกันปิดผิด) ใช้ inspect ตรวจตัวเลือก")
+        if state == want:
+            return "already"
+        if point:
+            self.d.click(*point)
+        else:
+            sel.click()
+        time.sleep(1.0)
+        after, _ = self.toggle_state(sel)
+        if after is not None and after != want:
+            raise TargetNotFound(f"กดแล้วสถานะไม่เปลี่ยน (ต้องการ {'เปิด' if want else 'ปิด'})")
+        return "toggled"
 
     def exists(self, target, timeout: float = 0) -> bool:
         try:

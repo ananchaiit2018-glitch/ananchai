@@ -5,6 +5,7 @@
   caption   ข้อความแคปชัน
   hashtags  แฮชแท็ก คั่นด้วยช่องว่างหรือจุลภาค (ใส่ # หรือไม่ใส่ก็ได้)
   product   คำค้น/ชื่อ/รหัสสินค้าที่จะติดในคลิป (ว่างได้ = ไม่ติดสินค้า)
+  ai_content ติ๊ก "เนื้อหาสร้างด้วย AI" หรือไม่: yes/no (ว่าง = ใช้ค่า settings.ai_content_default)
   status    ว่าง = รอลง, done = ลงแล้ว, error: ... = ล้มเหลว (รันใหม่จะลองซ้ำ)
   posted_at เวลาที่ลงสำเร็จ (ระบบเติมให้)
 """
@@ -17,7 +18,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-FIELDS = ["video", "caption", "hashtags", "product", "status", "posted_at"]
+FIELDS = ["video", "caption", "hashtags", "product", "ai_content", "status", "posted_at"]
+TRUE_WORDS = {"1", "true", "yes", "y", "ใช่", "ติ๊ก", "on", "ai"}
+FALSE_WORDS = {"0", "false", "no", "n", "ไม่", "ไม่ติ๊ก", "off"}
+
+
+def parse_bool(value, default: bool = False) -> bool:
+    v = str(value or "").strip().lower()
+    if v in TRUE_WORDS:
+        return True
+    if v in FALSE_WORDS:
+        return False
+    return default
 
 
 @dataclass
@@ -27,6 +39,7 @@ class Job:
     caption: str = ""
     hashtags: str = ""
     product: str = ""
+    ai_content: str = ""
     status: str = ""
     posted_at: str = ""
     extra: dict = field(default_factory=dict)
@@ -61,8 +74,11 @@ class Job:
         p = Path(self.video)
         return p if p.is_absolute() else Path(videos_dir) / p
 
-    def as_template_vars(self, max_caption_len: int = 0) -> dict:
+    def as_template_vars(self, max_caption_len: int = 0, ai_default: bool = True) -> dict:
+        ai = parse_bool(self.ai_content, ai_default)
         return {
+            "ai_content": "yes" if ai else "",
+            "ai_content_off": "" if ai else "yes",
             "caption": self.full_caption(max_caption_len),
             "product": self.product.strip(),
             "video": Path(self.video).name,

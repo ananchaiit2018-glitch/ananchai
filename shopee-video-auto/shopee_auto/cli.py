@@ -145,7 +145,7 @@ def cmd_run(args, cfg) -> int:
         remote = None
         try:
             remote = phone.push_video(job.video_path(videos_dir))
-            runner.run(steps, job.as_template_vars(max_len))
+            runner.run(steps, job.as_template_vars(max_len, bool(s.get("ai_content_default", True))))
             if args.dry_run:
                 log.info("DRY-RUN เสร็จ: ไม่บันทึกสถานะ ตรวจหน้าจอมือถือแล้วกดยกเลิกเอง")
                 return 0

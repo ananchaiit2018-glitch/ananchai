@@ -2,7 +2,9 @@
 
 แต่ละขั้นตอนมี do: เป็นคำสั่ง
   start_app                 เปิดแอป Shopee ใหม่ (ปิดของเก่าก่อน)
-  tap        target         แตะปุ่ม
+  tap        target         แตะปุ่ม (scroll: 3 = ปัดหาได้ 3 ครั้ง)
+  toggle     target, value  ตั้งสวิตช์/ช่องติ๊กให้ "เปิด" เมื่อ value ไม่ว่าง เช่น value: "{ai_content}"
+                            (อ่านสถานะปัจจุบันก่อน ไม่กดซ้ำจนหลุดติ๊ก)
   wait       target         รอจนเห็นองค์ประกอบ
   wait_gone  target         รอจนองค์ประกอบหายไป (เช่น แถบกำลังอัปโหลด)
   type       target, text   แตะช่องแล้วพิมพ์ข้อความ ใช้ {caption} {product} {video} ได้
@@ -99,7 +101,16 @@ class FlowRunner:
             p.start_app(self.package, stop=step.get("stop", True))
             self._sleep(float(step.get("wait", 6)))
         elif action == "tap":
-            p.tap(self._target(step), timeout)
+            scrolls = int(step.get("scroll", 0))
+            if scrolls:
+                c, sel = p.find_scrolling(self._target(step), timeout, scrolls)
+                sel.click() if sel is not None else p.d.click(*c["coords"])
+            else:
+                p.tap(self._target(step), timeout)
+        elif action == "toggle":
+            want = str(step.get("value", "yes")).format_map(vars_).strip().lower() not in ("", "0", "no", "false")
+            result = p.set_toggle(self._target(step), want, timeout, int(step.get("scroll", 0)))
+            log.info("สวิตช์ %s -> %s (%s)", step.get("target"), "เปิด" if want else "ปิด", result)
         elif action == "wait":
             p.find(self._target(step), timeout)
         elif action == "wait_gone":

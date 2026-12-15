@@ -151,7 +151,7 @@ def test_missing_required_target_reports_step():
 
 def test_shipped_config_is_valid():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
-    known = {"start_app", "tap", "wait", "wait_gone", "type", "sleep", "back", "key", "swipe_up", "post"}
+    known = {"start_app", "tap", "wait", "wait_gone", "type", "sleep", "back", "key", "swipe_up", "post", "toggle"}
     for step in cfg["flow"]:
         assert step["do"] in known, step
         if "target" in step:
@@ -164,3 +164,87 @@ def test_summarize_hierarchy():
            'clickable="true" bounds="[0,0][10,10]"/><node text="" content-desc="" resource-id=""/></hierarchy>')
     lines = summarize_hierarchy(xml)
     assert len(lines) == 1 and 'text="โพสต์"' in lines[0] and lines[0].startswith("👆")
+
+
+# ---------- สวิตช์ป้ายกำกับ AI ----------
+from PIL import Image  # noqa: E402
+
+from shopee_auto.jobs import parse_bool  # noqa: E402
+
+W, H = 900, 2000
+LABEL = {"textContains": "ป้ายกำกับ AI"}
+LABEL_BOUNDS = {"left": 40, "top": 1080, "right": 600, "bottom": 1125}
+SWITCH_BOX = (750, 1165, 855, 1225)  # ตำแหน่งสวิตช์ตามภาพหน้าจอจริง
+
+
+class SwitchDevice(FakeDevice):
+    """จอจำลอง: หัวข้อป้ายกำกับ AI เป็นข้อความธรรมดา สวิตช์เป็นภาพ (อ่านได้จากสีเท่านั้น)"""
+
+    def __init__(self, on: bool):
+        super().__init__(visible=[LABEL])
+        self.on = on
+
+    def __call__(self, **kw):
+        sel = FakeSel(self, kw)
+        sel.info = {"checkable": False, "checked": False, "bounds": LABEL_BOUNDS}
+        return sel
+
+    def screenshot(self, *a, **k):
+        img = Image.new("RGB", (W, H), (255, 255, 255))
+        color = (76, 200, 90) if self.on else (225, 225, 228)
+        l, t, r, b = SWITCH_BOX
+        for x in range(l, r):
+            for y in range(t, b):
+                img.putpixel((x, y), color)
+        return img
+
+    def click(self, x, y):
+        super().click(x, y)
+        l, t, r, b = SWITCH_BOX
+        if l <= x <= r and t <= y <= b:
+            self.on = not self.on
+
+
+@pytest.mark.parametrize("start,want,clicks", [(True, True, 0), (False, True, 1), (True, False, 1), (False, False, 0)])
+def test_ai_switch_by_color(start, want, clicks, monkeypatch):
+    monkeypatch.setattr("shopee_auto.device.time.sleep", lambda s: None)
+    dev = SwitchDevice(on=start)
+    Phone(dev).set_toggle([LABEL], want, timeout=0)
+    assert dev.on is want
+    assert sum(1 for x in dev.log if x[0] == "click_xy") == clicks
+
+
+def test_ai_switch_checkable_widget(monkeypatch):
+    monkeypatch.setattr("shopee_auto.device.time.sleep", lambda s: None)
+    dev = FakeDevice([{"className": "android.widget.Switch"}])
+    state = {"checked": True}
+
+    class Sel(FakeSel):
+        @property
+        def info(self):
+            return {"checkable": True, "checked": state["checked"], "bounds": {}}
+
+        def click(self):
+            state["checked"] = not state["checked"]
+
+    dev.__class__ = type("D", (FakeDevice,), {"__call__": lambda self, **kw: Sel(self, kw)})
+    assert Phone(dev).set_toggle([{"className": "android.widget.Switch"}], True, timeout=0) == "already"
+    assert Phone(dev).set_toggle([{"className": "android.widget.Switch"}], False, timeout=0) == "toggled"
+    assert state["checked"] is False
+
+
+def test_ai_content_vars():
+    assert parse_bool("ใช่") and not parse_bool("no", True) and parse_bool("", True)
+    assert Job(row=2, video="a", ai_content="").as_template_vars(ai_default=True)["ai_content"] == "yes"
+    assert Job(row=2, video="a", ai_content="no").as_template_vars(ai_default=True)["ai_content"] == ""
+
+
+def test_flow_toggle_step_turns_ai_off_when_no(monkeypatch):
+    monkeypatch.setattr("shopee_auto.device.time.sleep", lambda s: None)
+    dev = SwitchDevice(on=True)
+    cfg = {"settings": {"step_delay": 0, "default_timeout": 0}, "targets": {"ai": [LABEL]}}
+    steps = [{"do": "toggle", "target": "ai", "value": "{ai_content}"}]
+    runner(dev, cfg).run(steps, Job(row=2, video="a", ai_content="no").as_template_vars())
+    assert dev.on is False
+    runner(dev, cfg).run(steps, Job(row=2, video="a").as_template_vars(ai_default=True))
+    assert dev.on is True

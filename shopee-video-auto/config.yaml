@@ -13,6 +13,7 @@ settings:
   max_posts_per_run: 10           # จำนวนคลิปสูงสุดต่อการรัน 1 ครั้ง
   stop_after_failures: 3          # ล้มเหลวติดกันกี่ครั้งให้หยุด
   max_caption_length: 150         # จำกัดความยาวแคปชัน (0 = ไม่จำกัด)
+  ai_content_default: true        # ติ๊ก "เนื้อหาสร้างด้วย AI" ทุกคลิป (แถวไหนใส่ ai_content=no จะไม่ติ๊ก)
 
 # ----------------------------------------------------------
 #  targets = ปุ่ม/ช่องบนจอ แต่ละอันเป็นรายการ "ตัวเลือก" ลองทีละตัวจนเจอ
@@ -26,7 +27,9 @@ targets:
     - {text: "วิดีโอ"}
     - {text: "Video"}
     - {descriptionContains: "Video"}
-  create_button:                  # ปุ่มกล้อง/สร้างวีดีโอ (มุมขวาบนของแท็บวิดีโอ)
+  create_button:                  # ปุ่ม "+ โพสต์วิดีโอ" (หน้าโปรไฟล์วิดีโอ) หรือปุ่มกล้องในแท็บวิดีโอ
+    - {textContains: "โพสต์วิดีโอ"}
+    - {descriptionContains: "โพสต์วิดีโอ"}
     - {descriptionContains: "สร้าง"}
     - {descriptionContains: "Create"}
     - {resourceIdMatches: ".*(create|camera|post).*"}
@@ -35,12 +38,14 @@ targets:
     - {textContains: "อนุญาต"}
     - {textContains: "Allow"}
     - {textContains: "While using"}
-  upload_button:                  # ปุ่มเลือกจากคลังภาพ/อัปโหลด
+  upload_button:                  # ปุ่ม "คลังภาพ" มุมขวาล่างหน้ากล้อง
+    - {text: "คลังภาพ"}
+    - {descriptionContains: "คลังภาพ"}
     - {text: "อัปโหลด"}
     - {text: "Upload"}
     - {textContains: "คลัง"}
     - {textContains: "Gallery"}
-    - {coords: [0.85, 0.9]}
+    - {coords: [0.80, 0.78]}
   gallery_video_tab:              # แท็บ "วิดีโอ" ในหน้าเลือกไฟล์ (ถ้ามี)
     - {text: "วิดีโอ"}
     - {text: "Videos"}
@@ -51,19 +56,26 @@ targets:
     - {text: "ถัดไป"}
     - {text: "Next"}
     - {textContains: "ถัดไป"}
-  caption_field:
+  caption_field:                  # หน้า "เพิ่มแคปชั่น"
+    - {textContains: "เพิ่มแคปชั่นในวิดีโอ"}
     - {className: "android.widget.EditText", instance: 0}
     - {textContains: "คำบรรยาย"}
     - {textContains: "description"}
+  caption_page_title:             # แตะหัวข้อเพื่อเก็บคีย์บอร์ด (ปลอดภัยกว่ากด back)
+    - {text: "เพิ่มแคปชั่น"}
+    - {coords: [0.6, 0.08]}
   add_product_button:
+    - {textContains: "แตะเพื่อเพิ่มสินค้า"}
+    - {text: "เพิ่มสินค้า"}
     - {textContains: "เพิ่มสินค้า"}
     - {textContains: "Add Product"}
     - {textContains: "ติดสินค้า"}
-  product_search_field:
+  product_search_field:           # ช่อง "ค้นหาสินค้า"
+    - {textContains: "ค้นหาสินค้า"}
     - {className: "android.widget.EditText"}
     - {textContains: "ค้นหา"}
     - {textContains: "Search"}
-  product_first_result:           # สินค้าตัวแรกในผลการค้นหา (ปุ่มเพิ่ม/ช่องติ๊ก)
+  product_first_result:           # ปุ่ม "เพิ่ม" ของสินค้าตัวแรกในผลค้นหา
     - {text: "เพิ่ม"}
     - {text: "Add"}
     - {className: "android.widget.CheckBox", instance: 0}
@@ -72,6 +84,17 @@ targets:
     - {textContains: "Confirm"}
     - {textContains: "เสร็จสิ้น"}
     - {textContains: "Done"}
+  ai_content_switch:              # สวิตช์ "ครีเอเตอร์เพิ่มป้ายกำกับ AI ไปยังเนื้อหานี้"
+    - {textContains: "ป้ายกำกับ AI", right: {className: "android.widget.Switch"}}
+    - {textContains: "ป้ายกำกับ AI", right: {checkable: true}}
+    - {textContains: "ป้ายกำกับ AI"}          # ไม่เจอตัวสวิตช์ -> อ่านสีด้านขวาของหัวข้อ (เขียว=เปิด)
+    - {textContains: "AI-generated"}
+    - {textContains: "AI label"}
+  ai_content_confirm:             # ป๊อปอัปยืนยันหลังติ๊ก (ถ้ามี)
+    - {text: "ยืนยัน"}
+    - {text: "ตกลง"}
+    - {text: "Confirm"}
+    - {text: "OK"}
   post_button:
     - {text: "โพสต์"}
     - {text: "Post"}
@@ -86,7 +109,7 @@ targets:
 # ----------------------------------------------------------
 flow:
   - {do: start_app, wait: 7}
-  - {do: tap, target: video_tab}
+  - {do: tap, target: video_tab, optional: true, timeout: 5}
   - {do: tap, target: create_button}
   - {do: tap, target: permission_allow, optional: true, timeout: 3}
   - {do: tap, target: permission_allow, optional: true, timeout: 2}
@@ -97,7 +120,8 @@ flow:
   - {do: tap, target: next_button}                    # หน้าตัดต่อ -> ถัดไป
   - {do: sleep, seconds: 3}
   - {do: tap, target: next_button, optional: true, timeout: 6}   # บางเวอร์ชันมี 2 หน้า
-  - {do: type, target: caption_field, text: "{caption}", hide_keyboard: true}
+  - {do: type, target: caption_field, text: "{caption} "}       # เว้นวรรคท้าย ปิดรายการแนะนำแฮชแท็ก
+  - {do: tap, target: caption_page_title, optional: true, timeout: 3}
 
   # ---- ติดสินค้า (ทำเฉพาะแถวที่ใส่ product) ----
   - {do: tap, target: add_product_button, when: product}
@@ -107,6 +131,11 @@ flow:
   - {do: sleep, seconds: 3, when: product}
   - {do: tap, target: product_first_result, when: product}
   - {do: tap, target: product_confirm, when: product, optional: true}
+
+  # ---- ติ๊ก "เนื้อหาสร้างด้วย AI" ----
+  #  ทุกคลิป: ai_content=yes -> เปิด, no -> ปิด (อ่านสถานะก่อนเสมอ ไม่กดสลับมั่ว)
+  - {do: toggle, target: ai_content_switch, value: "{ai_content}", scroll: 2}
+  - {do: tap, target: ai_content_confirm, optional: true, timeout: 3, when: ai_content}
 
   - {do: post, target: post_button}                    # --dry-run จะหยุดตรงนี้
   - {do: sleep, seconds: 5}
