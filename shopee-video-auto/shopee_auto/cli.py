@@ -1,0 +1,202 @@
+"""คำสั่งหลัก
+
+  python -m shopee_auto check              ตรวจการเชื่อมต่อมือถือ แอป Shopee และไฟล์คิว
+  python -m shopee_auto inspect [ชื่อ]      ถ่ายจอ + ดึงรายการปุ่มบนหน้าจอปัจจุบัน (ไว้ปรับ config)
+  python -m shopee_auto run --dry-run      ทดลองทำทุกขั้น แต่หยุดก่อนกดโพสต์
+  python -m shopee_auto run                ลงคลิปจริงตามคิว
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import random
+import sys
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+from .device import Phone
+from .flow import FlowRunner
+from .jobs import load_jobs, mark
+
+log = logging.getLogger("shopee_auto")
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_config(path: Path) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def setup_logging(log_dir: Path, verbose: bool) -> None:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S")
+    root = logging.getLogger("shopee_auto")
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    fh = logging.FileHandler(log_dir / f"run-{datetime.now():%Y%m%d}.log", encoding="utf-8")
+    fh.setFormatter(fmt)
+    root.handlers[:] = [sh, fh]
+
+
+def connect(cfg: dict) -> Phone:
+    s = cfg.get("settings", {})
+    return Phone.connect(s.get("device_serial") or None, remote_dir=s.get("remote_dir", "/sdcard/DCIM/ShopeeAuto"))
+
+
+# ---------------- check ----------------
+def cmd_check(args, cfg) -> int:
+    s = cfg.get("settings", {})
+    ok = True
+    jobs_path = Path(args.jobs)
+    if jobs_path.exists():
+        jobs = load_jobs(jobs_path)
+        pending = [j for j in jobs if j.is_pending]
+        print(f"[คิว] {jobs_path.name}: ทั้งหมด {len(jobs)} รายการ, รอลง {len(pending)}")
+        for j in pending:
+            vp = j.video_path(ROOT / s.get("videos_dir", "videos"))
+            if not vp.is_file():
+                ok = False
+                print(f"  ✗ แถว {j.row}: ไม่พบไฟล์ {vp}")
+            elif not j.product.strip():
+                print(f"  ! แถว {j.row}: ไม่ได้ใส่สินค้า (จะลงคลิปโดยไม่ติดสินค้า)")
+    else:
+        ok = False
+        print(f"[คิว] ไม่พบไฟล์ {jobs_path}")
+
+    try:
+        phone = connect(cfg)
+        print("[มือถือ]", phone.info())
+        pkg = s.get("package", "com.shopee.th")
+        if phone.is_installed(pkg):
+            print(f"[แอป] พบ {pkg}")
+        else:
+            ok = False
+            print(f"[แอป] ✗ ไม่พบ {pkg} ในเครื่อง (ตรวจ settings.package)")
+    except Exception as e:  # noqa: BLE001
+        ok = False
+        print(f"[มือถือ] ✗ เชื่อมต่อไม่ได้: {e}")
+        print("  - เปิด 'ตัวเลือกสำหรับนักพัฒนา' > 'การแก้ไขข้อบกพร่อง USB' แล้วกดอนุญาตบนมือถือ")
+        print("  - ลองคำสั่ง: adb devices  (ต้องเห็นสถานะ device)")
+    print("พร้อมใช้งาน ✓" if ok else "ยังมีสิ่งที่ต้องแก้ ✗")
+    return 0 if ok else 1
+
+
+# ---------------- inspect ----------------
+def summarize_hierarchy(xml_text: str) -> list[str]:
+    lines = []
+    for n in ET.fromstring(xml_text).iter("node"):
+        text = n.get("text", "").strip()
+        desc = n.get("content-desc", "").strip()
+        rid = n.get("resource-id", "").strip()
+        if not (text or desc or rid):
+            continue
+        flag = "👆" if n.get("clickable") == "true" else "  "
+        bits = []
+        if text:
+            bits.append(f'text="{text[:40]}"')
+        if desc:
+            bits.append(f'description="{desc[:40]}"')
+        if rid:
+            bits.append(f'resourceId="{rid}"')
+        lines.append(f"{flag} {' '.join(bits)}  {n.get('bounds', '')}")
+    return lines
+
+
+def cmd_inspect(args, cfg) -> int:
+    phone = connect(cfg)
+    name = args.name or datetime.now().strftime("screen-%H%M%S")
+    img, xml = phone.snapshot(ROOT / "logs" / "inspect", name)
+    print(f"บันทึกภาพหน้าจอ: {img}\nบันทึกโครงสร้างจอ: {xml}\n")
+    print("องค์ประกอบบนจอ (👆 = กดได้) — คัดลอก text/description/resourceId ไปใส่ใน config.yaml:")
+    for line in summarize_hierarchy(xml.read_text(encoding="utf-8")):
+        print(line)
+    return 0
+
+
+# ---------------- run ----------------
+def cmd_run(args, cfg) -> int:
+    s = cfg.get("settings", {})
+    jobs_path = Path(args.jobs)
+    jobs = load_jobs(jobs_path)
+    pending = [j for j in jobs if j.is_pending]
+    limit = args.limit if args.limit is not None else int(s.get("max_posts_per_run", 10))
+    pending = pending[:limit]
+    if not pending:
+        print("ไม่มีคลิปรอลง (status ว่างหรือ error)")
+        return 0
+
+    phone = connect(cfg)
+    runner = FlowRunner(phone, cfg, dry_run=args.dry_run)
+    steps = cfg.get("flow", [])
+    videos_dir = ROOT / s.get("videos_dir", "videos")
+    err_dir = ROOT / "logs" / "errors"
+    gap_lo, gap_hi = s.get("post_interval_minutes", [5, 12])
+    max_len = int(s.get("max_caption_length", 0) or 0)
+    ok_count = fail_count = 0
+
+    log.info("เริ่มลงคลิป %d รายการ%s", len(pending), " (DRY-RUN)" if args.dry_run else "")
+    for idx, job in enumerate(pending, 1):
+        log.info("=== [%d/%d] แถว %d: %s | สินค้า: %s", idx, len(pending), job.row, job.video, job.product or "-")
+        remote = None
+        try:
+            remote = phone.push_video(job.video_path(videos_dir))
+            runner.run(steps, job.as_template_vars(max_len))
+            if args.dry_run:
+                log.info("DRY-RUN เสร็จ: ไม่บันทึกสถานะ ตรวจหน้าจอมือถือแล้วกดยกเลิกเอง")
+                return 0
+            mark(jobs, job, "done", jobs_path)
+            ok_count += 1
+            log.info("✓ ลงสำเร็จ แถว %d", job.row)
+            if s.get("delete_after_post", True):
+                phone.delete_remote(remote)
+        except Exception as e:  # noqa: BLE001
+            fail_count += 1
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            try:
+                img, _ = phone.snapshot(err_dir, f"row{job.row}-{stamp}")
+                log.error("✗ แถว %d ล้มเหลว: %s (ภาพหน้าจอ: %s)", job.row, e, img)
+            except Exception:  # noqa: BLE001
+                log.error("✗ แถว %d ล้มเหลว: %s", job.row, e)
+            mark(jobs, job, f"error: {str(e)[:120]}", jobs_path)
+            if fail_count >= int(s.get("stop_after_failures", 3)):
+                log.error("ล้มเหลวติดกันหลายครั้ง หยุดทำงานเพื่อความปลอดภัย")
+                break
+            continue
+        else:
+            fail_count = 0
+
+        if idx < len(pending):
+            wait = random.uniform(float(gap_lo), float(gap_hi)) * 60
+            log.info("พัก %.1f นาที ก่อนคลิปถัดไป", wait / 60)
+            time.sleep(wait)
+
+    log.info("สรุป: สำเร็จ %d รายการ", ok_count)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="shopee_auto", description="ระบบลงคลิป Shopee Video อัตโนมัติผ่านมือถือ Android")
+    ap.add_argument("--config", default=str(ROOT / "config.yaml"))
+    ap.add_argument("--jobs", default=str(ROOT / "jobs.csv"))
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check")
+    pi = sub.add_parser("inspect")
+    pi.add_argument("name", nargs="?")
+    pr = sub.add_parser("run")
+    pr.add_argument("--dry-run", action="store_true", help="ทำทุกขั้นแต่ไม่กดโพสต์")
+    pr.add_argument("--limit", type=int, help="จำนวนคลิปสูงสุดรอบนี้")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(Path(args.config))
+    setup_logging(ROOT / "logs", args.verbose)
+    return {"check": cmd_check, "inspect": cmd_inspect, "run": cmd_run}[args.cmd](args, cfg)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

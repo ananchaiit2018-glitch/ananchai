@@ -1,0 +1,7 @@
+videos/*
+!videos/.gitkeep
+logs/
+jobs.csv
+__pycache__/
+*.pyc
+.venv/

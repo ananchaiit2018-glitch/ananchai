@@ -1,0 +1,113 @@
+# ==========================================================
+#  ตั้งค่าระบบลงคลิป Shopee Video อัตโนมัติ
+# ==========================================================
+settings:
+  package: com.shopee.th          # แอป Shopee ไทย
+  device_serial: ""               # ว่าง = ใช้มือถือเครื่องเดียวที่เสียบอยู่ (ดูได้จาก adb devices)
+  videos_dir: videos              # โฟลเดอร์เก็บวีดีโอบนคอม
+  remote_dir: /sdcard/DCIM/ShopeeAuto   # โฟลเดอร์ปลายทางบนมือถือ
+  delete_after_post: true         # ลบไฟล์ออกจากมือถือหลังลงสำเร็จ
+  default_timeout: 12             # วินาทีที่รอหาปุ่ม
+  step_delay: [0.8, 1.8]          # หน่วงสุ่มระหว่างแต่ละขั้น (วินาที) ให้เหมือนคนกด
+  post_interval_minutes: [8, 15]  # พักสุ่มระหว่างคลิป (นาที)
+  max_posts_per_run: 10           # จำนวนคลิปสูงสุดต่อการรัน 1 ครั้ง
+  stop_after_failures: 3          # ล้มเหลวติดกันกี่ครั้งให้หยุด
+  max_caption_length: 150         # จำกัดความยาวแคปชัน (0 = ไม่จำกัด)
+
+# ----------------------------------------------------------
+#  targets = ปุ่ม/ช่องบนจอ แต่ละอันเป็นรายการ "ตัวเลือก" ลองทีละตัวจนเจอ
+#  ใช้ได้: text, textContains, description, descriptionContains,
+#          resourceId, resourceIdMatches, className, instance, coords
+#  coords: [x, y] = แตะตามสัดส่วนจอ (0-1) ใช้เป็นตัวสำรองสุดท้าย
+#  ⚠ หน้าตาแอป Shopee เปลี่ยนตามเวอร์ชัน ใช้คำสั่ง inspect ดูชื่อปุ่มจริงแล้วแก้ตรงนี้
+# ----------------------------------------------------------
+targets:
+  video_tab:
+    - {text: "วิดีโอ"}
+    - {text: "Video"}
+    - {descriptionContains: "Video"}
+  create_button:                  # ปุ่มกล้อง/สร้างวีดีโอ (มุมขวาบนของแท็บวิดีโอ)
+    - {descriptionContains: "สร้าง"}
+    - {descriptionContains: "Create"}
+    - {resourceIdMatches: ".*(create|camera|post).*"}
+    - {coords: [0.92, 0.06]}
+  permission_allow:               # ป๊อปอัปขอสิทธิ์กล้อง/ไฟล์ (ครั้งแรก)
+    - {textContains: "อนุญาต"}
+    - {textContains: "Allow"}
+    - {textContains: "While using"}
+  upload_button:                  # ปุ่มเลือกจากคลังภาพ/อัปโหลด
+    - {text: "อัปโหลด"}
+    - {text: "Upload"}
+    - {textContains: "คลัง"}
+    - {textContains: "Gallery"}
+    - {coords: [0.85, 0.9]}
+  gallery_video_tab:              # แท็บ "วิดีโอ" ในหน้าเลือกไฟล์ (ถ้ามี)
+    - {text: "วิดีโอ"}
+    - {text: "Videos"}
+  gallery_first_item:             # คลิปล่าสุด (ระบบตั้งเวลาไฟล์ให้เป็นล่าสุดแล้ว)
+    - {className: "android.widget.ImageView", instance: 1}
+    - {coords: [0.17, 0.22]}
+  next_button:
+    - {text: "ถัดไป"}
+    - {text: "Next"}
+    - {textContains: "ถัดไป"}
+  caption_field:
+    - {className: "android.widget.EditText", instance: 0}
+    - {textContains: "คำบรรยาย"}
+    - {textContains: "description"}
+  add_product_button:
+    - {textContains: "เพิ่มสินค้า"}
+    - {textContains: "Add Product"}
+    - {textContains: "ติดสินค้า"}
+  product_search_field:
+    - {className: "android.widget.EditText"}
+    - {textContains: "ค้นหา"}
+    - {textContains: "Search"}
+  product_first_result:           # สินค้าตัวแรกในผลการค้นหา (ปุ่มเพิ่ม/ช่องติ๊ก)
+    - {text: "เพิ่ม"}
+    - {text: "Add"}
+    - {className: "android.widget.CheckBox", instance: 0}
+  product_confirm:
+    - {textContains: "ยืนยัน"}
+    - {textContains: "Confirm"}
+    - {textContains: "เสร็จสิ้น"}
+    - {textContains: "Done"}
+  post_button:
+    - {text: "โพสต์"}
+    - {text: "Post"}
+    - {textContains: "โพสต์"}
+  uploading_indicator:            # สิ่งที่แสดงระหว่างกำลังอัปโหลด (รอจนหาย)
+    - {textContains: "กำลังอัปโหลด"}
+    - {textContains: "Uploading"}
+    - {textContains: "%"}
+
+# ----------------------------------------------------------
+#  flow = ลำดับขั้นตอนที่ทำต่อ 1 คลิป (แก้ลำดับ/เพิ่มลดได้)
+# ----------------------------------------------------------
+flow:
+  - {do: start_app, wait: 7}
+  - {do: tap, target: video_tab}
+  - {do: tap, target: create_button}
+  - {do: tap, target: permission_allow, optional: true, timeout: 3}
+  - {do: tap, target: permission_allow, optional: true, timeout: 2}
+  - {do: tap, target: upload_button}
+  - {do: tap, target: permission_allow, optional: true, timeout: 3}
+  - {do: tap, target: gallery_video_tab, optional: true, timeout: 3}
+  - {do: tap, target: gallery_first_item}
+  - {do: tap, target: next_button}                    # หน้าตัดต่อ -> ถัดไป
+  - {do: sleep, seconds: 3}
+  - {do: tap, target: next_button, optional: true, timeout: 6}   # บางเวอร์ชันมี 2 หน้า
+  - {do: type, target: caption_field, text: "{caption}", hide_keyboard: true}
+
+  # ---- ติดสินค้า (ทำเฉพาะแถวที่ใส่ product) ----
+  - {do: tap, target: add_product_button, when: product}
+  - {do: type, target: product_search_field, text: "{product}", when: product}
+  - {do: sleep, seconds: 1, when: product}
+  - {do: key, key: enter, when: product}     # กดค้นหา
+  - {do: sleep, seconds: 3, when: product}
+  - {do: tap, target: product_first_result, when: product}
+  - {do: tap, target: product_confirm, when: product, optional: true}
+
+  - {do: post, target: post_button}                    # --dry-run จะหยุดตรงนี้
+  - {do: sleep, seconds: 5}
+  - {do: wait_gone, target: uploading_indicator, timeout: 300}
