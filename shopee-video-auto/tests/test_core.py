@@ -293,3 +293,52 @@ def test_wait_for_phone_waits_until_replugged():
 def test_check_status_is_not_reposted():
     assert not Job(row=2, video="a", status="check: สายหลุดหลังกดโพสต์").is_pending
     assert Job(row=2, video="a", status="error: x").is_pending
+
+
+# ---------- สลับสินค้า ----------
+def test_rotate_alternates_products():
+    from shopee_auto.jobs import rotate_by_product
+
+    jobs = [Job(row=i, video=f"{p}{i}.mp4", product=p) for i, p in enumerate("AAABBC", 2)]
+    order = [j.product for j in rotate_by_product(jobs)]
+    assert order == ["A", "B", "C", "A", "B", "A"]
+
+
+def test_rotate_starts_with_least_recent_and_respects_daily_cap():
+    from datetime import datetime
+
+    from shopee_auto.jobs import rotate_by_product
+
+    now = datetime(2026, 12, 15, 12)
+    jobs = [Job(row=2, video="a0", product="A", status="done", posted_at="2026-12-15 09:00:00"),
+            Job(row=3, video="b0", product="B", status="done", posted_at="2026-12-14 09:00:00"),
+            Job(row=4, video="a1", product="A"), Job(row=5, video="a2", product="A"),
+            Job(row=6, video="b1", product="B"), Job(row=7, video="b2", product="B"),
+            Job(row=8, video="c1", product="C")]
+    assert [j.video for j in rotate_by_product(jobs, 0, now)] == ["c1", "b1", "a1", "b2", "a2"]
+    # วันละ 1 คลิปต่อสินค้า: A ลงไปแล้ววันนี้ -> ไม่มี A
+    assert [j.video for j in rotate_by_product(jobs, 1, now)] == ["c1", "b1"]
+
+
+def test_build_from_folders(tmp_path):
+    from shopee_auto.jobs import build_from_folders
+
+    fan = tmp_path / "พัดลมพกพา"
+    fan.mkdir()
+    for n in ("1.mp4", "2.mp4", "3.mp4", "note.txt"):
+        (fan / n).write_bytes(b"x")
+    (fan / "captions.txt").write_text("แคปชัน ก\nแคปชัน ข\n", encoding="utf-8")
+    (fan / "hashtags.txt").write_text("#พัดลม #ของใช้\n", encoding="utf-8")
+    bag = tmp_path / "bag"
+    bag.mkdir()
+    (bag / "x.MOV").write_bytes(b"x")
+    (bag / "product.txt").write_text("กระเป๋าสะพายข้าง ผ้าแคนวาส\n", encoding="utf-8")
+    (bag / "ai.txt").write_text("no", encoding="utf-8")
+
+    existing = [Job(row=2, video="พัดลมพกพา/1.mp4", product="พัดลมพกพา", caption="แคปชัน ก")]
+    added = build_from_folders(tmp_path, existing)
+    assert [j.video for j in added] == ["bag/x.MOV", "พัดลมพกพา/2.mp4", "พัดลมพกพา/3.mp4"]
+    assert added[0].product == "กระเป๋าสะพายข้าง ผ้าแคนวาส" and added[0].ai_content == "no"
+    assert [j.caption for j in added[1:]] == ["แคปชัน ข", "แคปชัน ก"]  # วนแคปชัน ไม่ซ้ำกับคลิปก่อน
+    assert added[1].hashtags == "#พัดลม #ของใช้"
+    assert len({j.row for j in existing + added}) == 4

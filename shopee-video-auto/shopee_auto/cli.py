@@ -1,5 +1,7 @@
 """คำสั่งหลัก
 
+  python -m shopee_auto build              สร้างคิวจากโฟลเดอร์ videos/<ชื่อสินค้า>/
+  python -m shopee_auto plan               ดูลำดับการลง (สลับสินค้า)
   python -m shopee_auto check              ตรวจการเชื่อมต่อมือถือ แอป Shopee และไฟล์คิว
   python -m shopee_auto inspect [ชื่อ]      ถ่ายจอ + ดึงรายการปุ่มบนหน้าจอปัจจุบัน (ไว้ปรับ config)
   python -m shopee_auto run --dry-run      ทดลองทำทุกขั้น แต่หยุดก่อนกดโพสต์
@@ -20,7 +22,8 @@ import yaml
 
 from .device import Phone
 from .flow import FlowRunner
-from .jobs import duplicate_videos, in_active_hours, load_jobs, mark, posted_today
+from .jobs import (build_from_folders, duplicate_videos, in_active_hours, load_jobs, mark,
+                   posted_today, rotate_by_product, save_jobs)
 
 log = logging.getLogger("shopee_auto")
 ROOT = Path(__file__).resolve().parent.parent
@@ -146,12 +149,51 @@ def cmd_inspect(args, cfg) -> int:
     return 0
 
 
+# ---------------- build ----------------
+def cmd_build(args, cfg) -> int:
+    s = cfg.get("settings", {})
+    videos_dir = ROOT / s.get("videos_dir", "videos")
+    jobs_path = Path(args.jobs)
+    jobs = load_jobs(jobs_path) if jobs_path.exists() else []
+    added = build_from_folders(videos_dir, jobs)
+    if not added:
+        print("ไม่มีคลิปใหม่ในโฟลเดอร์สินค้า (videos/<ชื่อสินค้า>/)")
+        return 0
+    save_jobs(jobs_path, jobs + added)
+    by_product: dict[str, int] = {}
+    for j in added:
+        by_product[j.product] = by_product.get(j.product, 0) + 1
+    print(f"เพิ่มเข้าคิว {len(added)} คลิป -> {jobs_path.name}")
+    for prod, n in by_product.items():
+        print(f"  • {prod}: {n} คลิป")
+    print("เปิด jobs.csv ตรวจแคปชันได้ก่อนรัน")
+    return 0
+
+
+def cmd_plan(args, cfg) -> int:
+    """แสดงลำดับที่จะลง (สลับสินค้า) โดยไม่ต่อมือถือ"""
+    s = cfg.get("settings", {})
+    jobs = load_jobs(Path(args.jobs))
+    order = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0)) \
+        if s.get("rotate_products", True) else [j for j in jobs if j.is_pending]
+    if not order:
+        print("ไม่มีคลิปรอลง")
+        return 0
+    print(f"ลำดับการลงคลิป ({len(order)} คลิปที่ลงได้ตามข้อจำกัดวันนี้):")
+    for i, j in enumerate(order, 1):
+        print(f"{i:>3}. [{j.product or '-'}] {j.video}")
+    return 0
+
+
 # ---------------- run ----------------
 def cmd_run(args, cfg) -> int:
     s = cfg.get("settings", {})
     jobs_path = Path(args.jobs)
     jobs = load_jobs(jobs_path)
-    pending = [j for j in jobs if j.is_pending]
+    if s.get("rotate_products", True):
+        pending = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0))
+    else:
+        pending = [j for j in jobs if j.is_pending]
     limit = args.limit if args.limit is not None else int(s.get("max_posts_per_run", 10))
     daily = int(s.get("daily_limit", 0) or 0)
     if daily:
@@ -252,6 +294,8 @@ def main(argv=None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
+    sub.add_parser("build", help="สร้าง/เพิ่มคิวจากโฟลเดอร์ videos/<สินค้า>/")
+    sub.add_parser("plan", help="ดูลำดับการลง (สลับสินค้า)")
     pi = sub.add_parser("inspect")
     pi.add_argument("name", nargs="?")
     pr = sub.add_parser("run")
@@ -261,7 +305,8 @@ def main(argv=None) -> int:
 
     cfg = load_config(Path(args.config))
     setup_logging(ROOT / "logs", args.verbose)
-    return {"check": cmd_check, "inspect": cmd_inspect, "run": cmd_run}[args.cmd](args, cfg)
+    return {"check": cmd_check, "inspect": cmd_inspect, "run": cmd_run,
+            "build": cmd_build, "plan": cmd_plan}[args.cmd](args, cfg)
 
 
 if __name__ == "__main__":

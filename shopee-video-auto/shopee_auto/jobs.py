@@ -140,8 +140,95 @@ def in_active_hours(hours, now: datetime | None = None) -> bool:
 
 
 def duplicate_videos(jobs: list[Job]) -> dict[str, list[int]]:
-    """วีดีโอที่ถูกใส่ในคิวมากกว่า 1 ครั้ง (ชื่อไฟล์ซ้ำ)"""
+    """วีดีโอที่ถูกใส่ในคิวมากกว่า 1 ครั้ง (ไฟล์เดียวกัน)"""
     seen: dict[str, list[int]] = {}
     for j in jobs:
-        seen.setdefault(Path(j.video).name.lower(), []).append(j.row)
+        key = Path(j.video).as_posix().lower()
+        key = key.split("videos/", 1)[-1]
+        seen.setdefault(key, []).append(j.row)
     return {k: v for k, v in seen.items() if len(v) > 1}
+
+
+# ---------- สลับสินค้า ----------
+def product_key(job: Job) -> str:
+    return job.product.strip().lower() or f"__no_product_{job.row}"
+
+
+def rotate_by_product(jobs: list[Job], max_per_product_per_day: int = 0,
+                      now: datetime | None = None) -> list[Job]:
+    """เรียงคิวที่รอลงให้สลับสินค้าวนกันไป (A, B, C, A, B, C ...)
+    - สินค้าที่ไม่ได้ลงนานที่สุด (หรือยังไม่เคยลง) ได้ขึ้นก่อน
+    - ไม่ลงสินค้าเดียวกันติดกัน ถ้ายังมีสินค้าอื่นเหลืออยู่
+    - max_per_product_per_day > 0: สินค้าที่ลงวันนี้ครบแล้วจะถูกเลื่อนไปวันอื่น"""
+    today = (now or datetime.now()).strftime("%Y-%m-%d")
+    last_posted: dict[str, str] = {}
+    today_count: dict[str, int] = {}
+    for j in jobs:
+        if not j.is_pending and j.posted_at:
+            k = product_key(j)
+            last_posted[k] = max(last_posted.get(k, ""), j.posted_at)
+            if j.posted_at.startswith(today):
+                today_count[k] = today_count.get(k, 0) + 1
+
+    groups: dict[str, list[Job]] = {}
+    for j in jobs:
+        if j.is_pending:
+            groups.setdefault(product_key(j), []).append(j)
+    # ลำดับรอบ: ยังไม่เคยลง -> ลงนานที่สุด -> เพิ่งลง (คงลำดับในไฟล์ถ้าเท่ากัน)
+    order = sorted(groups, key=lambda k: last_posted.get(k, ""))
+
+    out: list[Job] = []
+    used = dict(today_count)
+    while any(groups.values()):
+        progressed = False
+        for k in order:
+            if not groups[k]:
+                continue
+            if max_per_product_per_day and used.get(k, 0) >= max_per_product_per_day:
+                continue
+            out.append(groups[k].pop(0))
+            used[k] = used.get(k, 0) + 1
+            progressed = True
+        if not progressed:
+            break
+    return out
+
+
+# ---------- สร้างคิวจากโฟลเดอร์ ----------
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".webm"}
+
+
+def _read_lines(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [ln.strip() for ln in path.read_text(encoding="utf-8-sig").splitlines() if ln.strip() and not ln.startswith("//")]
+
+
+def build_from_folders(videos_dir: Path, jobs: list[Job]) -> list[Job]:
+    """อ่านโฟลเดอร์ videos/<สินค้า>/ แล้วเพิ่มคลิปใหม่ (ที่ยังไม่อยู่ในคิว) เข้าคิว
+    ในแต่ละโฟลเดอร์ใส่ไฟล์ช่วยได้ (ไม่ใส่ก็ได้):
+      product.txt   คำค้นสินค้า (ไม่มี = ใช้ชื่อโฟลเดอร์)
+      captions.txt  แคปชัน 1 บรรทัดต่อ 1 แบบ ระบบวนใช้ไม่ให้ซ้ำกันติดๆ
+      hashtags.txt  แฮชแท็ก (บรรทัดเดียว หรือหลายบรรทัดให้วนใช้)
+      ai.txt        yes / no สำหรับป้ายกำกับ AI
+    คืนรายการงานใหม่ที่เพิ่ม"""
+    existing = {Path(j.video).as_posix().lower() for j in jobs}
+    next_row = max([j.row for j in jobs], default=1) + 1
+    added: list[Job] = []
+    for folder in sorted(p for p in videos_dir.iterdir() if p.is_dir()):
+        product = (_read_lines(folder / "product.txt") or [folder.name])[0]
+        captions = _read_lines(folder / "captions.txt")
+        hashtags = _read_lines(folder / "hashtags.txt")
+        ai = (_read_lines(folder / "ai.txt") or [""])[0]
+        already = sum(1 for j in jobs if Path(j.video).parent.name == folder.name)
+        for clip in sorted(f for f in folder.iterdir() if f.suffix.lower() in VIDEO_EXT):
+            rel = f"{folder.name}/{clip.name}"
+            if rel.lower() in existing:
+                continue
+            n = already + len([a for a in added if Path(a.video).parent.name == folder.name])
+            job = Job(row=next_row, video=rel, product=product, ai_content=ai,
+                      caption=captions[n % len(captions)] if captions else "",
+                      hashtags=hashtags[n % len(hashtags)] if hashtags else "")
+            added.append(job)
+            next_row += 1
+    return added
