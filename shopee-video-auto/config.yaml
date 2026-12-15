@@ -4,15 +4,18 @@
 settings:
   package: com.shopee.th          # แอป Shopee ไทย
   device_serial: ""               # ว่าง = ใช้มือถือเครื่องเดียวที่เสียบอยู่ (ดูได้จาก adb devices)
-  videos_dir: videos              # โฟลเดอร์เก็บวีดีโอบนคอม
+  videos_dir: "D:/ShopeeClips"    # โฟลเดอร์เก็บวีดีโอบนคอม (ค้นในโฟลเดอร์ย่อยให้เอง) ใช้ / แทน \
+  jobs_file: "D:/ShopeeClips/jobs.csv"   # ไฟล์คิวงานรวม (ทุกสินค้าไฟล์เดียว)
   remote_dir: /sdcard/DCIM/ShopeeAuto   # โฟลเดอร์ปลายทางบนมือถือ
   delete_after_post: true         # ลบไฟล์ออกจากมือถือหลังลงสำเร็จ
   default_timeout: 12             # วินาทีที่รอหาปุ่ม
   step_delay: [0.8, 1.8]          # หน่วงสุ่มระหว่างแต่ละขั้น (วินาที) ให้เหมือนคนกด
   post_interval_minutes: [30, 90] # พักสุ่มระหว่างคลิป (นาที)
   max_posts_per_run: 3            # จำนวนคลิปสูงสุดต่อการรัน 1 ครั้ง
+  block_mismatched_filename: true # ชื่อไฟล์/โฟลเดอร์ไม่สอดคล้องกับสินค้า (เช่น แก้ว_01.mp4 แต่ใส่สินค้ารองเท้า) = ไม่ลง
   rotate_products: true           # สลับสินค้าวนกัน ไม่ลงสินค้าเดียวกันติดกัน
-  max_per_product_per_day: 1      # สินค้าเดียวกันลงได้กี่คลิปต่อวัน (0 = ไม่จำกัด)
+  max_per_product_per_day: 2      # สินค้าเดียวกันลงได้กี่คลิปต่อวัน (0 = ไม่จำกัด)
+  product_gap_hours: 10           # สินค้าเดียวกันต้องห่างกันอย่างน้อยกี่ชั่วโมง (เช้าลงแล้ว เย็นลงได้อีก)
   daily_limit: 5                  # ลงได้สูงสุดกี่คลิปต่อวัน (นับจาก posted_at ในคิว) 0 = ไม่จำกัด
   active_hours: [9, 22]           # ลงเฉพาะ 09:00-22:00 (ไม่ลงตอนดึก) ว่าง [] = ตลอดวัน
   stop_after_failures: 3          # ล้มเหลวติดกันกี่ครั้งให้หยุด
@@ -76,15 +79,13 @@ targets:
     - {textContains: "เพิ่มสินค้า"}
     - {textContains: "Add Product"}
     - {textContains: "ติดสินค้า"}
+  product_not_added:              # ข้อความนี้ยังอยู่ = ยังไม่ได้ติดสินค้า
+    - {textContains: "แตะเพื่อเพิ่มสินค้า"}
   product_search_field:           # ช่อง "ค้นหาสินค้า"
     - {textContains: "ค้นหาสินค้า"}
     - {className: "android.widget.EditText"}
     - {textContains: "ค้นหา"}
     - {textContains: "Search"}
-  product_first_result:           # ปุ่ม "เพิ่ม" ของสินค้าตัวแรกในผลค้นหา
-    - {text: "เพิ่ม"}
-    - {text: "Add"}
-    - {className: "android.widget.CheckBox", instance: 0}
   product_confirm:
     - {textContains: "ยืนยัน"}
     - {textContains: "Confirm"}
@@ -135,8 +136,10 @@ flow:
   - {do: sleep, seconds: 1, when: product}
   - {do: key, key: enter, when: product}     # กดค้นหา
   - {do: sleep, seconds: 3, when: product}
-  - {do: tap, target: product_first_result, when: product}
+  - {do: pick_product, when: product, scroll: 2}       # กดเฉพาะสินค้าที่ชื่อตรง ไม่เจอ = ไม่โพสต์
   - {do: tap, target: product_confirm, when: product, optional: true}
+  - {do: sleep, seconds: 2, when: product}
+  - {do: wait_gone, target: product_not_added, when: product, timeout: 8}   # ยืนยันว่าติดสินค้าแล้วจริง
 
   # ---- ติ๊ก "เนื้อหาสร้างด้วย AI" ----
   #  ทุกคลิป: ai_content=yes -> เปิด, no -> ปิด (อ่านสถานะก่อนเสมอ ไม่กดสลับมั่ว)

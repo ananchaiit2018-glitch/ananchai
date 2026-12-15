@@ -235,6 +235,21 @@ class Phone:
     def swipe_up(self) -> None:
         self.d.swipe_ext("up", scale=0.6)
 
+    # ---------- เลือกสินค้าให้ตรง ----------
+    def add_matching_product(self, words: list[str], scrolls: int = 2) -> str:
+        from .match import find_product_add_button
+
+        for attempt in range(scrolls + 1):
+            title, point = find_product_add_button(self.d.dump_hierarchy(), words)
+            if point:
+                log.info("พบสินค้าตรง: %s", title)
+                self.d.click(*point)
+                return title
+            if attempt < scrolls:
+                self.swipe_up()
+                time.sleep(1.5)
+        raise TargetNotFound(f"ไม่พบสินค้าที่ชื่อมีคำ {words} ในผลค้นหา — ยกเลิก ไม่โพสต์ (กันติดสินค้าผิด)")
+
     # ---------- ดีบัก ----------
     def snapshot(self, folder: Path, name: str) -> tuple[Path, Path]:
         folder.mkdir(parents=True, exist_ok=True)

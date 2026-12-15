@@ -3,6 +3,7 @@
 แต่ละขั้นตอนมี do: เป็นคำสั่ง
   start_app                 เปิดแอป Shopee ใหม่ (ปิดของเก่าก่อน)
   tap        target         แตะปุ่ม (scroll: 3 = ปัดหาได้ 3 ครั้ง)
+  pick_product              กด "เพิ่ม" เฉพาะสินค้าที่ชื่อตรงกับ product/product_match (ไม่เจอ = ยกเลิก ไม่โพสต์)
   toggle     target, value  ตั้งสวิตช์/ช่องติ๊กให้ "เปิด" เมื่อ value ไม่ว่าง เช่น value: "{ai_content}"
                             (อ่านสถานะปัจจุบันก่อน ไม่กดซ้ำจนหลุดติ๊ก)
   wait       target         รอจนเห็นองค์ประกอบ
@@ -109,6 +110,14 @@ class FlowRunner:
                 sel.click() if sel is not None else p.d.click(*c["coords"])
             else:
                 p.tap(self._target(step), timeout)
+        elif action == "pick_product":
+            from .match import keywords
+
+            words = keywords(vars_.get("product", ""), vars_.get("product_match", ""))
+            if not words:
+                raise TargetNotFound("ไม่ได้ระบุสินค้า")
+            title = p.add_matching_product(words, int(step.get("scroll", 2)))
+            vars_["picked_product"] = title
         elif action == "toggle":
             want = str(step.get("value", "yes")).format_map(vars_).strip().lower() not in ("", "0", "no", "false")
             result = p.set_toggle(self._target(step), want, timeout, int(step.get("scroll", 0)))

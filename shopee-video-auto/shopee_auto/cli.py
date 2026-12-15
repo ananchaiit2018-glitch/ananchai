@@ -22,6 +22,7 @@ import yaml
 
 from .device import Phone
 from .flow import FlowRunner
+from .match import filename_matches_product
 from .jobs import (build_from_folders, duplicate_videos, in_active_hours, load_jobs, mark,
                    posted_today, rotate_by_product, save_jobs)
 
@@ -91,6 +92,9 @@ def cmd_check(args, cfg) -> int:
                 print(f"  ✗ แถว {j.row}: ไม่พบไฟล์ {vp}")
             elif not j.product.strip():
                 print(f"  ! แถว {j.row}: ไม่ได้ใส่สินค้า (จะลงคลิปโดยไม่ติดสินค้า)")
+            elif not filename_matches_product(j.video, j.product, j.product_match):
+                ok = ok and not s.get("block_mismatched_filename", True)
+                print(f"  ✗ แถว {j.row}: ชื่อไฟล์ {j.video} ดูไม่ตรงกับสินค้า '{j.product}' — ตรวจว่าใส่สินค้าถูกคลิป")
         for name, rows in duplicate_videos(jobs).items():
             print(f"  ! วีดีโอ {name} อยู่ในคิวซ้ำ (แถว {rows}) — การลงคลิปซ้ำเสี่ยงโดนลดการมองเห็น/ระงับ")
         print(f"[ความถี่] วันนี้ลงไปแล้ว {posted_today(jobs)}/{s.get('daily_limit', 0) or 'ไม่จำกัด'} คลิป, "
@@ -174,7 +178,8 @@ def cmd_plan(args, cfg) -> int:
     """แสดงลำดับที่จะลง (สลับสินค้า) โดยไม่ต่อมือถือ"""
     s = cfg.get("settings", {})
     jobs = load_jobs(Path(args.jobs))
-    order = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0)) \
+    order = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0),
+                                    gap_hours=float(s.get("product_gap_hours", 0) or 0)) \
         if s.get("rotate_products", True) else [j for j in jobs if j.is_pending]
     if not order:
         print("ไม่มีคลิปรอลง")
@@ -191,7 +196,8 @@ def cmd_run(args, cfg) -> int:
     jobs_path = Path(args.jobs)
     jobs = load_jobs(jobs_path)
     if s.get("rotate_products", True):
-        pending = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0))
+        pending = rotate_by_product(jobs, int(s.get("max_per_product_per_day", 0) or 0),
+                                    gap_hours=float(s.get("product_gap_hours", 0) or 0))
     else:
         pending = [j for j in jobs if j.is_pending]
     limit = args.limit if args.limit is not None else int(s.get("max_posts_per_run", 10))
@@ -233,6 +239,12 @@ def cmd_run(args, cfg) -> int:
         runner.phone = phone
         log.info("=== [%d/%d] แถว %d: %s | สินค้า: %s", idx + 1, len(pending), job.row, job.video, job.product or "-")
         remote = None
+        if (job.product.strip() and s.get("block_mismatched_filename", True)
+                and not filename_matches_product(job.video, job.product, job.product_match)):
+            log.error("✗ แถว %d: ชื่อไฟล์ %s ไม่ตรงกับสินค้า '%s' ไม่ลง (กันติดสินค้าผิด)", job.row, job.video, job.product)
+            mark(jobs, job, "error: ชื่อไฟล์ไม่ตรงกับสินค้า ตรวจคอลัมน์ product", jobs_path)
+            idx += 1
+            continue
         try:
             remote = phone.push_video(job.video_path(videos_dir))
             runner.run(steps, job.as_template_vars(max_len, bool(s.get("ai_content_default", True))))
@@ -290,7 +302,7 @@ def cmd_run(args, cfg) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="shopee_auto", description="ระบบลงคลิป Shopee Video อัตโนมัติผ่านมือถือ Android")
     ap.add_argument("--config", default=str(ROOT / "config.yaml"))
-    ap.add_argument("--jobs", default=str(ROOT / "jobs.csv"))
+    ap.add_argument("--jobs", default=None, help="ไฟล์คิว (ค่าเริ่มต้น settings.jobs_file)")
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
@@ -304,6 +316,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = load_config(Path(args.config))
+    if not args.jobs:
+        args.jobs = str(ROOT / cfg.get("settings", {}).get("jobs_file", "jobs.csv"))
     setup_logging(ROOT / "logs", args.verbose)
     return {"check": cmd_check, "inspect": cmd_inspect, "run": cmd_run,
             "build": cmd_build, "plan": cmd_plan}[args.cmd](args, cfg)

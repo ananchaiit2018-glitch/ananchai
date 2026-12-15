@@ -151,7 +151,7 @@ def test_missing_required_target_reports_step():
 
 def test_shipped_config_is_valid():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
-    known = {"start_app", "tap", "wait", "wait_gone", "type", "sleep", "back", "key", "swipe_up", "post", "toggle"}
+    known = {"start_app", "tap", "wait", "wait_gone", "type", "sleep", "back", "key", "swipe_up", "post", "toggle", "pick_product"}
     for step in cfg["flow"]:
         assert step["do"] in known, step
         if "target" in step:
@@ -342,3 +342,55 @@ def test_build_from_folders(tmp_path):
     assert [j.caption for j in added[1:]] == ["แคปชัน ข", "แคปชัน ก"]  # วนแคปชัน ไม่ซ้ำกับคลิปก่อน
     assert added[1].hashtags == "#พัดลม #ของใช้"
     assert len({j.row for j in existing + added}) == 4
+
+
+# ---------- สินค้าต้องตรงคลิป ----------
+from shopee_auto.match import filename_matches_product, find_product_add_button, keywords  # noqa: E402
+
+# จำลองหน้า "เพิ่มสินค้า" ตามภาพหน้าจอจริง
+RESULTS_XML = """<hierarchy>
+<node text="ค้นหาสินค้า" bounds="[40,232][860,318]"/>
+<node text="ASICS Novablast 6 Wide รองเท้าวิ่งผู้ชาย" bounds="[268,558][860,600]"/>
+<node text="ค่าคอมสูงสุด 5%" bounds="[268,645][490,685]"/>
+<node text="฿5,500" bounds="[268,730][380,770]"/>
+<node text="เพิ่ม" bounds="[636,706][868,773]"/>
+<node text="iMI พาวเวอร์แบงค์มินิ 20000mAh มีสายชาร์จในตัว" bounds="[268,812][860,890]"/>
+<node text="เพิ่ม" bounds="[636,960][868,1027]"/>
+<node text="GENIO LAMODE กางเกงขายาวผู้ชาย ทรงตรง" bounds="[268,1066][860,1145]"/>
+<node text="เพิ่ม" bounds="[636,1214][868,1281]"/>
+</hierarchy>"""
+
+
+def test_picks_add_button_of_matching_row_only():
+    title, pt = find_product_add_button(RESULTS_XML, keywords("ASICS Novablast 6"))
+    assert title.startswith("ASICS") and pt == (752, 739)
+    title, pt = find_product_add_button(RESULTS_XML, keywords("", "GENIO กางเกง"))
+    assert pt == (752, 1247)
+
+
+def test_no_match_means_no_tap():
+    assert find_product_add_button(RESULTS_XML, keywords("ASICS Novablast 5")) == (None, None)
+    assert find_product_add_button(RESULTS_XML, keywords("แก้วเก็บความเย็น")) == (None, None)
+
+
+def test_pick_product_step_fails_closed_and_never_posts(monkeypatch):
+    monkeypatch.setattr("shopee_auto.device.time.sleep", lambda s: None)
+    dev = FakeDevice([{"text": "โพสต์"}])
+    dev.dump_hierarchy = lambda *a, **k: RESULTS_XML
+    dev.swipe_ext = lambda *a, **k: None
+    cfg = {"settings": {"step_delay": 0, "default_timeout": 0}, "targets": {"post": [{"text": "โพสต์"}]}}
+    steps = [{"do": "pick_product", "when": "product"}, {"do": "post", "target": "post"}]
+    with pytest.raises(StepFailed):
+        runner(dev, cfg).run(steps, {"product": "แก้วเก็บความเย็น"})
+    assert dev.log == []  # ไม่กดอะไรเลย ไม่โพสต์
+    runner(dev, cfg).run(steps, {"product": "ASICS Novablast 6"})
+    assert dev.log[0] == ("click_xy", (752, 739)) and ("click", {"text": "โพสต์"}) in dev.log
+
+
+def test_filename_must_fit_product():
+    assert filename_matches_product("ASICS_01.mp4", "ASICS Novablast 6")
+    assert filename_matches_product("ASICS_Novablast6/ASICS_03.mp4", "ASICS Novablast 6 Wide")
+    assert filename_matches_product("แก้ว_01.mp4", "แก้วเก็บความเย็น 30oz")
+    assert not filename_matches_product("แก้ว_01.mp4", "ASICS Novablast 6")
+    assert not filename_matches_product("ASICS_02.mp4", "แก้วเก็บความเย็น")
+    assert filename_matches_product("01.mp4", "อะไรก็ได้")  # ไม่มีชื่อให้เทียบ
